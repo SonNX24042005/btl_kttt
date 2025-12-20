@@ -1,163 +1,238 @@
 import numpy as np
 import random
+import matplotlib.pyplot as plt
 
 class ArtificialBeeColony:
-    def __init__(self, obj_func, bounds, n_bees=30, max_iter=1000, limit=50):
-        self.obj_func = obj_func
-        self.bounds = np.array(bounds)
-        self.n_bees = n_bees
-        self.max_iter = max_iter
-        self.limit = limit
-        self.dim = len(bounds) # Số chiều của bài toán
+    def __init__(self, objective_function, limits, NP=40, MCN=100, limit_trial=20):
+        """
+        Khởi tạo thuật toán ABC dựa trên [cite: 142, 143, 145, 146]
         
-        # Một nửa số ong là ong thợ, một nửa là ong quan sát
-        self.n_employed = self.n_bees // 2 
-        
-        # Khởi tạo quần thể ngẫu nhiên 
-        self.population = np.zeros((self.n_employed, self.dim))
-        for i in range(self.dim):
-            self.population[:, i] = np.random.uniform(
-                self.bounds[i, 0], self.bounds[i, 1], self.n_employed
-            )
-            
-        # Tính giá trị hàm mục tiêu ban đầu
-        self.fitness = np.apply_along_axis(self.calculate_fitness, 1, self.population)
-        
-        # Mảng theo dõi số lần không cải thiện cho tham số limit
-        self.trials = np.zeros(self.n_employed)
-        
-        # Lưu nghiệm tốt nhất toàn cục
-        self.best_solution = self.population[np.argmin(self.fitness)]
-        self.best_fitness = np.min(self.fitness)
+        Tham số:
+            objective_function: Hàm mục tiêu f(x) cần tối ưu (Minimize).
+            limits: Giới hạn không gian tìm kiếm [(min_1, max_1), ..., (min_D, max_D)].
+            NP (Population Size): Tổng số ong. Số nguồn thức ăn (SN) = NP/2.
+            MCN: Số vòng lặp tối đa.
+            limit_trial: Giới hạn số lần thử (Limit) trước khi kích hoạt Ong trinh sát.
+        """
+        self.func = objective_function
+        self.limits = np.array(limits)
+        self.NP = NP
+        self.SN = int(NP / 2)  # Số lượng nguồn thức ăn = Số ong thợ 
+        self.MCN = MCN
+        self.limit = limit_trial
+        self.D = len(limits)   # Số chiều của bài toán [cite: 147]
 
-    def calculate_fitness(self, solution):
+        # Khởi tạo các mảng dữ liệu
+        self.foods = np.zeros((self.SN, self.D))     # Vị trí các nguồn thức ăn (nghiệm)
+        self.f = np.zeros(self.SN)                   # Giá trị hàm mục tiêu f(x)
+        self.fitness = np.zeros(self.SN)             # Độ thích nghi (fitness)
+        self.trial_counters = np.zeros(self.SN)      # Biến đếm số lần thử cho giới hạn Limit
+        self.best_solution = None
+        self.best_f = float('inf')
+        self.history = []  # Lưu lịch sử hội tụ
+
+    def calculate_fitness(self, f_value):
         """
-        Hàm chuyển đổi giá trị hàm mục tiêu sang độ thích nghi (Fitness).
-        Để tránh chia cho 0 hoặc giá trị âm khi tính xác suất.
+        Chuyển đổi giá trị hàm mục tiêu sang độ thích nghi (Fitness)
+        Công thức: fit = 1/(1+f) nếu f>=0, ngược lại 1+|f|
         """
-        val = self.obj_func(solution)
-        if val >= 0:
-            return 1 / (1 + val)
+        if f_value >= 0:
+            return 1.0 / (1.0 + f_value)
         else:
-            return 1 + abs(val)
+            return 1.0 + abs(f_value)
 
-    def evaluate_solution(self, solution):
-        return self.obj_func(solution)
-
-    def optimize(self):
-        """Chạy vòng lặp tối ưu hóa chính"""
-        for it in range(self.max_iter):
+    def initialize_population(self):
+        """
+        Bước 1: Khởi tạo quần thể ngẫu nhiên  (Dòng 1 Algorithm 1)
+        """
+        for i in range(self.SN):
+            for j in range(self.D):
+                x_min, x_max = self.limits[j]
+                # Công thức khởi tạo tương tự Ong trinh sát 
+                self.foods[i][j] = x_min + random.random() * (x_max - x_min)
             
-            #ONG THỢ 
-            for i in range(self.n_employed):
-                self.send_employed_bee(i)
+            self.f[i] = self.func(self.foods[i])
+            self.fitness[i] = self.calculate_fitness(self.f[i])
+            
+            # Cập nhật Global Best
+            if self.f[i] < self.best_f:
+                self.best_f = self.f[i]
+                self.best_solution = self.foods[i].copy()
 
-            #ONG QUAN SÁT
-            # Tính xác suất chọn nguồn thức ăn dựa trên độ thích nghi
-            total_fitness = np.sum(self.fitness)
-            if total_fitness == 0:
-                probabilities = np.ones(self.n_employed) / self.n_employed
+    def employed_bees_phase(self):
+        """
+        Giai đoạn Ong thợ (Employed Bees Phase) [cite: 151, 181]
+        """
+        for i in range(self.SN):
+            # Tạo nghiệm mới v_i
+            new_solution = self.foods[i].copy()
+            
+            # Chọn ngẫu nhiên k khác i [cite: 160]
+            k = i
+            while k == i:
+                k = random.randint(0, self.SN - 1)
+            
+            # Chọn ngẫu nhiên chiều j [cite: 161]
+            j = random.randint(0, self.D - 1)
+            
+            # Phi là số ngẫu nhiên [-1, 1] [cite: 163]
+            phi = random.uniform(-1, 1)
+            
+            # Công thức (2): v_{ij} = x_{ij} + phi * (x_{ij} - x_{kj}) [cite: 155]
+            new_solution[j] = self.foods[i][j] + phi * (self.foods[i][j] - self.foods[k][j])
+            
+            # Ràng buộc biên (Optional nhưng khuyến nghị)
+            new_solution[j] = np.clip(new_solution[j], self.limits[j][0], self.limits[j][1])
+
+            # Đánh giá nghiệm mới
+            new_f = self.func(new_solution)
+            new_fitness = self.calculate_fitness(new_f)
+
+            # Lựa chọn tham lam (Greedy Selection) [cite: 165]
+            if new_fitness > self.fitness[i]:
+                self.foods[i] = new_solution
+                self.f[i] = new_f
+                self.fitness[i] = new_fitness
+                self.trial_counters[i] = 0 # Reset trial
             else:
-                probabilities = self.fitness / total_fitness
+                self.trial_counters[i] += 1 # Tăng biến đếm thất bại
+
+    def onlooker_bees_phase(self):
+        """
+        Giai đoạn Ong quan sát (Onlooker Bees Phase) [cite: 166, 181]
+        """
+        # Tính xác suất chọn lọc P_i theo công thức (3) 
+        sum_fitness = np.sum(self.fitness)
+        prob = self.fitness / sum_fitness
+
+        t = 0 # Số ong quan sát đã chọn xong nguồn thức ăn
+        i = 0 # Index nguồn thức ăn hiện tại
+        
+        while t < self.SN:
+            # Vòng quay Roulette Wheel dựa trên xác suất P_i
+            r = random.random()
             
-            # Ong quan sát chọn nguồn thức ăn và khai thác
-            # Sử dụng Roulette Wheel Selection
-            for i in range(self.n_employed):
-                # Chọn chỉ số nguồn thức ăn dựa trên xác suất
-                selected_index = np.random.choice(np.arange(self.n_employed), p=probabilities)
-                self.send_onlooker_bee(selected_index)
-
-            #ONG TRINH SÁT
-            # Nếu số lần thử vượt quá limit, bỏ nguồn thức ăn đó 
-            max_trials_index = np.argmax(self.trials)
-            if self.trials[max_trials_index] > self.limit:
-                self.send_scout_bee(max_trials_index)
-
-            # Cập nhật Global Best nếu tìm thấy nghiệm tốt hơn
-            current_best_idx = np.argmax(self.fitness) # Max fitness = Min objective
-            if self.fitness[current_best_idx] > self.best_fitness:
-                self.best_fitness = self.fitness[current_best_idx]
-                self.best_solution = self.population[current_best_idx].copy()
+            if r < prob[i]: # Nếu được chọn
+                t += 1 # Một con ong quan sát đã nhận nhiệm vụ
                 
-            # In kết quả mỗi 10 vòng lặp
-            if (it + 1) % 10 == 0:
-                best_obj_val = self.evaluate_solution(self.best_solution)
-                print(f"Iter {it+1}: Best Cost = {best_obj_val:.6f}")
+                # Logic cập nhật vị trí giống hệt Ong thợ  (Dòng 13)
+                new_solution = self.foods[i].copy()
+                k = i
+                while k == i:
+                    k = random.randint(0, self.SN - 1)
+                j = random.randint(0, self.D - 1)
+                phi = random.uniform(-1, 1)
+                
+                # Công thức (2)
+                new_solution[j] = self.foods[i][j] + phi * (self.foods[i][j] - self.foods[k][j])
+                new_solution[j] = np.clip(new_solution[j], self.limits[j][0], self.limits[j][1])
+                
+                new_f = self.func(new_solution)
+                new_fitness = self.calculate_fitness(new_f)
+                
+                # Lựa chọn tham lam
+                if new_fitness > self.fitness[i]:
+                    self.foods[i] = new_solution
+                    self.f[i] = new_f
+                    self.fitness[i] = new_fitness
+                    self.trial_counters[i] = 0
+                else:
+                    self.trial_counters[i] += 1
+            
+            # Chuyển sang nguồn thức ăn tiếp theo (vòng tròn)
+            i = (i + 1) % self.SN
 
-        return self.best_solution, self.evaluate_solution(self.best_solution)
-
-    def send_employed_bee(self, i):
-        """Thực hiện phương trình tìm kiếm (1) """
-        self.mutate_and_greedy_selection(i)
-
-    def send_onlooker_bee(self, i):
-        """Ong quan sát cũng dùng cơ chế tìm kiếm tương tự ong thợ sau khi chọn nguồn"""
-        self.mutate_and_greedy_selection(i)
-
-    def send_scout_bee(self, i):
+    def scout_bees_phase(self):
         """
-        Khởi tạo lại ngẫu nhiên nguồn thức ăn đã cạn kiệt.
+        Giai đoạn Ong trinh sát (Scout Bees Phase) [cite: 173, 181]
         """
-        for j in range(self.dim):
-            self.population[i, j] = np.random.uniform(self.bounds[j, 0], self.bounds[j, 1])
-        
-        self.fitness[i] = self.calculate_fitness(self.population[i])
-        self.trials[i] = 0 # Reset bộ đếm
+        for i in range(self.SN):
+            # Nếu số lần thử vượt quá Limit 
+            if self.trial_counters[i] > self.limit:
+                # Tạo nguồn mới ngẫu nhiên theo công thức (4) 
+                for j in range(self.D):
+                    x_min, x_max = self.limits[j]
+                    self.foods[i][j] = x_min + random.random() * (x_max - x_min)
+                
+                # Đánh giá lại và reset trial
+                self.f[i] = self.func(self.foods[i])
+                self.fitness[i] = self.calculate_fitness(self.f[i])
+                self.trial_counters[i] = 0
+                # print(f"-> Scout Bee đã khởi tạo lại nguồn thức ăn thứ {i}")
 
-    def mutate_and_greedy_selection(self, i):
+    def update_global_best(self):
         """
-        Hàm thực hiện đột biến và chọn lọc tham lam.
+        Cập nhật nghiệm tốt nhất toàn cục sau mỗi vòng lặp  (Dòng 20)
         """
-        # Chọn ngẫu nhiên một nguồn thức ăn khác k (k != i)
-        candidates = list(range(self.n_employed))
-        candidates.remove(i)
-        k = random.choice(candidates)
-        
-        # Chọn ngẫu nhiên một chiều j 
-        j = np.random.randint(0, self.dim)
-        
-        # Phi là số ngẫu nhiên trong khoảng [-1, 1]
-        phi = np.random.uniform(-1, 1)
-        
-        # Tạo giải pháp mới v_ij
-        new_solution = self.population[i].copy()
-        new_solution[j] = self.population[i, j] + phi * (self.population[i, j] - self.population[k, j])
-        
-        # Đảm bảo nghiệm mới nằm trong biên
-        new_solution[j] = np.clip(new_solution[j], self.bounds[j, 0], self.bounds[j, 1])
-        
-        # Đánh giá fitness của giải pháp mới
-        new_fitness = self.calculate_fitness(new_solution)
-        
-        # Cơ chế Greedy Selection: Nếu tốt hơn thì cập nhật, ngược lại tăng biến đếm trials
-        if new_fitness > self.fitness[i]:
-            self.population[i] = new_solution
-            self.fitness[i] = new_fitness
-            self.trials[i] = 0
-        else:
-            self.trials[i] += 1
+        min_f_index = np.argmin(self.f)
+        if self.f[min_f_index] < self.best_f:
+            self.best_f = self.f[min_f_index]
+            self.best_solution = self.foods[min_f_index].copy()
 
-if __name__ == "__main__":
-    # Định nghĩa hàm mục tiêu
-    def sphere_function(x):
-        return np.sum(x**2)
-
-    # Cấu hình bài toán
-    dim = 5
-    bounds = [(-100, 100)] * dim # Giới hạn tìm kiếm từ -100 đến 100
+    def run(self):
+        """
+        Hàm chính điều khiển luồng thuật toán (Cycle loop) 
+        """
+        self.initialize_population()
+        self.history = []  # Reset lịch sử
+        
+        for cycle in range(self.MCN):
+            self.employed_bees_phase()  # Giai đoạn 1
+            self.onlooker_bees_phase()  # Giai đoạn 2
+            self.scout_bees_phase()     # Giai đoạn 3
+            self.update_global_best()   # Lưu nghiệm tốt nhất
+            
+            # Lưu lịch sử hội tụ
+            self.history.append(self.best_f)
+            
+            # In kết quả theo dõi mỗi 10 vòng lặp
+            if (cycle + 1) % 10 == 0:
+                print(f"Cycle {cycle+1}: Best Cost = {self.best_f:.6f}")
+            
+        return self.best_solution, self.best_f
     
-    # Khởi tạo và chạy thuật toán
-    print("Bắt đầu tối ưu hóa hàm Sphere với thuật toán ABC")
-    abc = ArtificialBeeColony(
-        obj_func=sphere_function, 
-        bounds=bounds, 
-        n_bees=40,   # Tổng số ong
-        max_iter=500, # Số vòng lặp
-        limit=20      # Giới hạn thử
-    )
-    
-    best_sol, best_val = abc.optimize()
-    
-    print("\nKẾT QUẢ:")
-    print(f"Nghiệm tối ưu tìm được: {best_sol}")
-    print(f"Giá trị hàm mục tiêu: {best_val}")
+    def plot_convergence(self):
+        """
+        Vẽ biểu đồ hội tụ của thuật toán
+        """
+        plt.figure(figsize=(10, 6))
+        plt.plot(range(1, len(self.history) + 1), self.history, 'b-', linewidth=2)
+        plt.xlabel('Số vòng lặp (Cycle)', fontsize=12)
+        plt.ylabel('Giá trị hàm mục tiêu (Best Cost)', fontsize=12)
+        plt.title('Biểu đồ hội tụ thuật toán ABC', fontsize=14)
+        plt.grid(True, linestyle='--', alpha=0.7)
+        plt.yscale('log')  # Thang logarit để thấy rõ sự hội tụ
+        plt.tight_layout()
+        plt.show()
+
+# --- VÍ DỤ SỬ DỤNG ---
+
+# 1. Định nghĩa hàm mục tiêu (Ví dụ: Hàm Sphere - Tổng bình phương)
+# f(x) = x1^2 + x2^2 + ... + xn^2. Min = 0 tại (0,0,...,0)
+def sphere_function(x):
+    return np.sum(x**2)
+
+# 2. Thiết lập tham số
+# Bài toán 5 chiều (D=5), miền giá trị [-100, 100]
+dims = 5
+bounds = [(-100, 100)] * dims 
+
+# 3. Chạy thuật toán
+# NP=50 (25 employed, 25 onlooker), Chạy 100 vòng, Limit=20
+abc_solver = ArtificialBeeColony(
+    objective_function=sphere_function,
+    limits=bounds,
+    NP=50,
+    MCN=100,
+    limit_trial=20
+)
+
+print("--- BẮT ĐẦU CHẠY THUẬT TOÁN ABC ---")
+best_sol, best_val = abc_solver.run()
+
+print("\n--- KẾT QUẢ ---")
+print(f"Nghiệm tốt nhất tìm thấy: {best_sol}")
+print(f"Giá trị mục tiêu tối ưu: {best_val}")
+
+# Vẽ biểu đồ hội tụ
+abc_solver.plot_convergence()
